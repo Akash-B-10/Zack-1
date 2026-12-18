@@ -1,0 +1,66 @@
+name: Render Short
+
+# Run it by hand: GitHub -> Actions -> "Render Short" -> Run workflow
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "board = quick storyboard images only (about 5 min) | full = whole video (1-3 hours)"
+        type: choice
+        default: full
+        options: [full, board]
+      voice:
+        description: "Neural TTS voice (used if voiceover.mp3 is not uploaded)"
+        type: choice
+        default: en-US-AndrewNeural
+        options: [en-US-AndrewNeural, en-US-ChristopherNeural, en-US-GuyNeural, en-US-BrianNeural]
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Install ffmpeg, Python packages, Node packages, Chromium
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg
+          pip install numpy edge-tts gTTS
+          npm install
+          npx playwright install --with-deps chromium
+      - name: Generate voice-over (if voiceover.mp3 not provided)
+        run: python generate_vo.py script.json voiceover.mp3 --voice "${{ inputs.voice }}"
+      - name: Align voice-over to the script (data.js, mix.wav)
+        run: python align_fallback.py voiceover.mp3 script.json
+      - name: Storyboard (one frame per shot)
+        run: node film-render.js board
+      - uses: actions/upload-artifact@v4
+        with:
+          name: storyboard
+          path: board/
+      - name: Restore finished parts (lets a re-run continue)
+        if: inputs.mode == 'full'
+        uses: actions/cache/restore@v4
+        with:
+          path: parts
+          key: parts-${{ hashFiles('film.js', 'script.json', 'voiceover.mp3') }}-${{ github.run_id }}
+          restore-keys: parts-${{ hashFiles('film.js', 'script.json', 'voiceover.mp3') }}-
+      - name: Full render
+        if: inputs.mode == 'full'
+        run: WORKERS=3 node film-render.js all
+      - name: Save finished parts
+        if: always() && inputs.mode == 'full'
+        uses: actions/cache/save@v4
+        with:
+          path: parts
+          key: parts-${{ hashFiles('film.js', 'script.json', 'voiceover.mp3') }}-${{ github.run_id }}
+      - name: Upload the video
+        if: inputs.mode == 'full'
+        uses: actions/upload-artifact@v4
+        with:
+          name: final-short
+          path: final.mp4
+          compression-level: 0
